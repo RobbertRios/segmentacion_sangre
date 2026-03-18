@@ -1,13 +1,7 @@
-import os
 import numpy as np
 import cv2
 import skimage.transform
-from cellpose import models
-from sklearn.neighbors import NearestNeighbors
 from sklearn.cluster import DBSCAN
-
-# Necesario en Windows con CPU
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 # ── Parámetros de detección ──
 UMBRAL_ZSCORE_CELULA = 8      # z-score mínimo para considerar célula candidata
@@ -22,10 +16,18 @@ DBSCAN_MIN_SAMPLES   = 4      # mínimo puntos para ser núcleo en DBSCAN
 _modelo = None
 
 
-def _obtener_modelo() -> models.CellposeModel:
-    """Carga Cellpose en CPU la primera vez y lo reutiliza en todas las requests."""
+def _obtener_modelo():
+    """
+    Carga Cellpose en CPU la primera vez y lo reutiliza en todos los requests.
+
+    El import de cellpose está AQUÍ (lazy) a propósito:
+    - Evita que PyTorch se inicialice al importar el módulo
+    - Previene el deadlock de multiprocessing/fork con Uvicorn
+    - main.py llama a esta función en el lifespan para precargar al arrancar
+    """
     global _modelo
     if _modelo is None:
+        from cellpose import models  # import lazy — no mover al top del archivo
         print("[sicam_master] Cargando modelo Cellpose en CPU...")
         _modelo = models.CellposeModel(gpu=False)
         print("[sicam_master] Modelo listo.")
@@ -162,8 +164,9 @@ def _detectar_micronucleos(img_gris: np.ndarray, masks: np.ndarray) -> np.ndarra
         if len(coords_b) < MIN_PIXELES_CLUSTER:
             continue
 
-        # DBSCAN
-        dbscan    = DBSCAN(eps=DBSCAN_EPS, min_samples=DBSCAN_MIN_SAMPLES, n_jobs=-1)
+        # n_jobs=1 es obligatorio dentro de un servidor async (Uvicorn).
+        # n_jobs=-1 lanza subprocesos con fork que generan deadlock.
+        dbscan    = DBSCAN(eps=DBSCAN_EPS, min_samples=DBSCAN_MIN_SAMPLES, n_jobs=1)
         etiquetas = dbscan.fit_predict(coords_b)
 
         for label in set(etiquetas):
